@@ -1,0 +1,2897 @@
+name: Build Vinyl Touch APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Create Android project
+        run: |
+          mkdir -p app/src/main/java/com/vinyltouch/player
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/drawable
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+
+          rootProject.name = "VinylTouch"
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx3072m -Dfile.encoding=UTF-8
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.vinyltouch.player'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId "com.vinyltouch.player"
+                  minSdk 26
+                  targetSdk 35
+                  versionCode 1
+                  versionName "0.1"
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+
+          dependencies {
+              implementation 'androidx.media3:media3-exoplayer:1.5.1'
+              implementation 'androidx.media3:media3-session:1.5.1'
+              implementation 'androidx.core:core:1.15.0'
+              implementation 'com.google.guava:guava:33.3.1-android'
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+
+              <application
+                  android:label="Vinyl Touch"
+                  android:theme="@style/AppTheme"
+                  android:icon="@drawable/ic_vinyl"
+                  android:allowBackup="false"
+                  android:hardwareAccelerated="true">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+
+                  </activity>
+
+                  <service
+                      android:name=".PlaybackService"
+                      android:exported="false"
+                      android:foregroundServiceType="mediaPlayback">
+
+                      <intent-filter>
+                          <action android:name="androidx.media3.session.MediaSessionService"/>
+                      </intent-filter>
+
+                  </service>
+
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/values/styles.xml <<'EOF'
+          <resources>
+              <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+                  <item name="android:windowNoTitle">true</item>
+                  <item name="android:fontFamily">sans</item>
+                  <item name="android:windowBackground">#100E0C</item>
+                  <item name="android:colorAccent">#E7AF65</item>
+                  <item name="android:statusBarColor">#100E0C</item>
+                  <item name="android:navigationBarColor">#100E0C</item>
+              </style>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_vinyl.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+
+              <path
+                  android:fillColor="#211912"
+                  android:pathData="M0,0H108V108H0Z"/>
+
+              <path
+                  android:fillColor="#090909"
+                  android:strokeColor="#DCAC6D"
+                  android:strokeWidth="2"
+                  android:pathData="M54,10A44,44 0,1 1,54,98A44,44 0,1 1,54,10"/>
+
+              <path
+                  android:fillColor="#D69C57"
+                  android:pathData="M54,38A16,16 0,1 1,54,70A16,16 0,1 1,54,38"/>
+
+              <path
+                  android:fillColor="#161616"
+                  android:pathData="M54,50A4,4 0,1 1,54,58A4,4 0,1 1,54,50"/>
+
+          </vector>
+          EOF
+
+      - name: Create music service
+        run: |
+          cat > app/src/main/java/com/vinyltouch/player/PlaybackService.java <<'EOF'
+          package com.vinyltouch.player;
+
+          import androidx.media3.common.AudioAttributes;
+          import androidx.media3.common.C;
+          import androidx.media3.exoplayer.ExoPlayer;
+          import androidx.media3.session.MediaSession;
+          import androidx.media3.session.MediaSessionService;
+
+          public class PlaybackService extends MediaSessionService {
+
+              private MediaSession session;
+              private ExoPlayer player;
+
+              @Override
+              public void onCreate() {
+                  super.onCreate();
+
+                  player = new ExoPlayer.Builder(this).build();
+
+                  AudioAttributes attributes =
+                      new AudioAttributes.Builder()
+                          .setUsage(C.USAGE_MEDIA)
+                          .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                          .build();
+
+                  player.setAudioAttributes(attributes, true);
+                  player.setHandleAudioBecomingNoisy(true);
+
+                  session = new MediaSession.Builder(this, player)
+                      .build();
+              }
+
+              @Override
+              public MediaSession onGetSession(
+                  MediaSession.ControllerInfo controllerInfo
+              ) {
+                  return session;
+              }
+
+              @Override
+              public void onDestroy() {
+
+                  if (session != null) {
+                      session.release();
+                      session = null;
+                  }
+
+                  if (player != null) {
+                      player.release();
+                      player = null;
+                  }
+
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+      - name: Create Vinyl Touch interface
+        run: |
+          cat > app/src/main/java/com/vinyltouch/player/MainActivity.java <<'EOF'
+          package com.vinyltouch.player;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.ComponentName;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.content.res.Configuration;
+          import android.database.Cursor;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.LinearGradient;
+          import android.graphics.Paint;
+          import android.graphics.Path;
+          import android.graphics.RadialGradient;
+          import android.graphics.RectF;
+          import android.graphics.Shader;
+          import android.graphics.SweepGradient;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.media.MediaMetadataRetriever;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.provider.OpenableColumns;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.Button;
+          import android.widget.HorizontalScrollView;
+          import android.widget.LinearLayout;
+          import android.widget.SeekBar;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          import androidx.core.content.ContextCompat;
+          import androidx.core.view.ViewCompat;
+          import androidx.core.view.WindowInsetsCompat;
+          import androidx.media3.common.MediaItem;
+          import androidx.media3.common.MediaMetadata;
+          import androidx.media3.common.PlaybackException;
+          import androidx.media3.common.Player;
+          import androidx.media3.session.MediaController;
+          import androidx.media3.session.SessionToken;
+
+          import com.google.common.util.concurrent.ListenableFuture;
+
+          import org.json.JSONArray;
+
+          import java.util.ArrayList;
+          import java.util.Locale;
+          import java.util.Random;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+
+          public class MainActivity extends Activity {
+
+              private static final int PICK_AUDIO = 101;
+
+              private final Handler handler =
+                  new Handler(Looper.getMainLooper());
+
+              private final ExecutorService worker =
+                  Executors.newSingleThreadExecutor();
+
+              private final ArrayList<Uri> tracks =
+                  new ArrayList<>();
+
+              private final ArrayList<String> names =
+                  new ArrayList<>();
+
+              private MediaController controller;
+
+              private ListenableFuture<MediaController> future;
+
+              private SharedPreferences prefs;
+
+              private Turntable turntable;
+
+              private TextView title;
+              private TextView artist;
+              private TextView position;
+              private TextView duration;
+              private TextView header;
+
+              private Button playButton;
+              private Button modeButton;
+              private Button repeatButton;
+
+              private SeekBar progress;
+              private SeekBar volume;
+
+              private boolean dragging = false;
+              private boolean visible = true;
+
+              private int mode = 0;
+              private int theme = 0;
+              private int metadataRequest = 0;
+
+              private String currentKey = "";
+
+              private Bitmap cover;
+
+              private final int GOLD = Color.rgb(226,176,105);
+              private final int WHITE = Color.rgb(240,232,214);
+              private final int MUTED = Color.rgb(160,145,120);
+
+              private final String[] modeNames = {
+                  "TURNTABLE",
+                  "HI-FI",
+                  "DESKTOP"
+              };
+
+              private final String[] themeNames = {
+                  "Американский орех",
+                  "Чёрный металл",
+                  "Светлый дуб",
+                  "Красное дерево"
+              };
+
+              private int dp(float n) {
+                  return Math.round(
+                      n * getResources().getDisplayMetrics().density
+                  );
+              }
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  prefs = getSharedPreferences(
+                      "vinyl_settings",
+                      MODE_PRIVATE
+                  );
+
+                  mode = prefs.getInt("mode", 1);
+                  theme = prefs.getInt("theme", 0);
+
+                  loadTracks();
+                  buildInterface();
+                  connectPlayer();
+              }
+
+              private TextView label(
+                  String value,
+                  int size,
+                  int color,
+                  boolean bold
+              ) {
+                  TextView t = new TextView(this);
+
+                  t.setText(value);
+                  t.setTextSize(size);
+                  t.setTextColor(color);
+                  t.setGravity(Gravity.CENTER);
+                  t.setSingleLine(true);
+                  t.setEllipsize(
+                      android.text.TextUtils.TruncateAt.END
+                  );
+
+                  if (bold) {
+                      t.setTypeface(
+                          Typeface.SANS_SERIF,
+                          Typeface.BOLD
+                      );
+                  }
+
+                  return t;
+              }
+
+              private Button button(String value) {
+                  Button b = new Button(this);
+
+                  b.setText(value);
+                  b.setTextColor(GOLD);
+                  b.setTextSize(13);
+                  b.setAllCaps(false);
+                  b.setMinWidth(0);
+                  b.setMinimumWidth(0);
+                  b.setMinHeight(0);
+                  b.setMinimumHeight(0);
+
+                  b.setPadding(dp(12), 0, dp(12), 0);
+
+                  GradientDrawable bg =
+                      new GradientDrawable(
+                          GradientDrawable.Orientation.TOP_BOTTOM,
+                          new int[]{
+                              Color.rgb(53,46,37),
+                              Color.rgb(26,23,20)
+                          }
+                      );
+
+                  bg.setCornerRadius(dp(8));
+                  bg.setStroke(dp(1), Color.rgb(91,73,52));
+
+                  b.setBackground(bg);
+
+                  return b;
+              }
+
+              private LinearLayout row() {
+                  LinearLayout layout = new LinearLayout(this);
+                  layout.setOrientation(LinearLayout.HORIZONTAL);
+                  layout.setGravity(Gravity.CENTER);
+                  return layout;
+              }
+
+              private void addButton(
+                  LinearLayout parent,
+                  Button button,
+                  int width,
+                  int height
+              ) {
+                  LinearLayout.LayoutParams params =
+                      new LinearLayout.LayoutParams(
+                          width < 0 ? width : dp(width),
+                          dp(height)
+                      );
+
+                  params.setMargins(dp(3), dp(2), dp(3), dp(2));
+
+                  parent.addView(button, params);
+              }
+
+              private void buildInterface() {
+
+                  LinearLayout root = new LinearLayout(this);
+
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(Color.rgb(16,14,12));
+
+                  ViewCompat.setOnApplyWindowInsetsListener(
+                      root,
+                      (v, insets) -> {
+
+                          androidx.core.graphics.Insets bars =
+                              insets.getInsets(
+                                  WindowInsetsCompat.Type.systemBars()
+                                  | WindowInsetsCompat.Type.displayCutout()
+                              );
+
+                          v.setPadding(
+                              bars.left + dp(8),
+                              bars.top + dp(5),
+                              bars.right + dp(8),
+                              bars.bottom + dp(5)
+                          );
+
+                          return insets;
+                      }
+                  );
+
+                  boolean landscape =
+                      getResources().getConfiguration().orientation
+                      == Configuration.ORIENTATION_LANDSCAPE;
+
+                  header = label(
+                      "V I N Y L   T O U C H",
+                      15,
+                      GOLD,
+                      true
+                  );
+
+                  header.setLetterSpacing(.12f);
+
+                  root.addView(
+                      header,
+                      new LinearLayout.LayoutParams(
+                          -1,
+                          dp(landscape ? 22 : 34)
+                      )
+                  );
+
+                  LinearLayout body = new LinearLayout(this);
+
+                  body.setOrientation(
+                      landscape ?
+                      LinearLayout.HORIZONTAL :
+                      LinearLayout.VERTICAL
+                  );
+
+                  root.addView(
+                      body,
+                      new LinearLayout.LayoutParams(-1, 0, 1)
+                  );
+
+                  turntable = new Turntable();
+
+                  body.addView(
+                      turntable,
+                      landscape ?
+                      new LinearLayout.LayoutParams(0, -1, 1.6f) :
+                      new LinearLayout.LayoutParams(-1, 0, 1)
+                  );
+
+                  LinearLayout controls = new LinearLayout(this);
+
+                  controls.setOrientation(LinearLayout.VERTICAL);
+                  controls.setGravity(Gravity.CENTER);
+
+                  if (landscape) {
+                      android.widget.ScrollView scroll =
+                          new android.widget.ScrollView(this);
+
+                      scroll.setFillViewport(true);
+                      scroll.addView(controls);
+
+                      body.addView(
+                          scroll,
+                          new LinearLayout.LayoutParams(0, -1, 1)
+                      );
+                  } else {
+                      body.addView(
+                          controls,
+                          new LinearLayout.LayoutParams(-1, -2)
+                      );
+                  }
+
+                  title = label(
+                      "Выбери музыку",
+                      landscape ? 17 : 21,
+                      WHITE,
+                      true
+                  );
+
+                  artist = label(
+                      "Локальная библиотека",
+                      13,
+                      MUTED,
+                      false
+                  );
+
+                  controls.addView(
+                      title,
+                      new LinearLayout.LayoutParams(-1, dp(30))
+                  );
+
+                  controls.addView(
+                      artist,
+                      new LinearLayout.LayoutParams(-1, dp(22))
+                  );
+
+                  LinearLayout timeline = row();
+
+                  position = label("0:00", 11, MUTED, false);
+                  duration = label("0:00", 11, MUTED, false);
+
+                  progress = new SeekBar(this);
+                  progress.setMax(1000);
+
+                  timeline.addView(
+                      position,
+                      new LinearLayout.LayoutParams(dp(44), dp(34))
+                  );
+
+                  timeline.addView(
+                      progress,
+                      new LinearLayout.LayoutParams(0, dp(38), 1)
+                  );
+
+                  timeline.addView(
+                      duration,
+                      new LinearLayout.LayoutParams(dp(44), dp(34))
+                  );
+
+                  controls.addView(timeline);
+
+                  progress.setOnSeekBarChangeListener(
+                      new SeekBar.OnSeekBarChangeListener() {
+
+                          @Override
+                          public void onStartTrackingTouch(SeekBar s) {
+                              dragging = true;
+                          }
+
+                          @Override
+                          public void onProgressChanged(
+                              SeekBar s,
+                              int value,
+                              boolean user
+                          ) {
+                              if (user && controller != null) {
+                                  long d = controller.getDuration();
+
+                                  if (d > 0) {
+                                      position.setText(
+                                          formatTime(d * value / 1000)
+                                      );
+                                  }
+                              }
+                          }
+
+                          @Override
+                          public void onStopTrackingTouch(SeekBar s) {
+                              dragging = false;
+
+                              if (controller != null) {
+                                  long d = controller.getDuration();
+
+                                  if (d > 0) {
+                                      controller.seekTo(
+                                          d * s.getProgress() / 1000
+                                      );
+                                  }
+                              }
+                          }
+                      }
+                  );
+
+                  LinearLayout transport = row();
+
+                  Button prev = button("❮❮");
+                  playButton = button("▶");
+                  Button next = button("❯❯");
+
+                  playButton.setTextSize(23);
+                  prev.setTextSize(17);
+                  next.setTextSize(17);
+
+                  addButton(transport, prev, 66, 46);
+                  addButton(transport, playButton, 84, 52);
+                  addButton(transport, next, 66, 46);
+
+                  controls.addView(transport);
+
+                  prev.setOnClickListener(v -> previous());
+                  next.setOnClickListener(v -> next());
+                  playButton.setOnClickListener(v -> toggle());
+
+                  LinearLayout volumeRow = row();
+
+                  TextView volumeLabel = label(
+                      "VOL",
+                      11,
+                      GOLD,
+                      true
+                  );
+
+                  volume = new SeekBar(this);
+                  volume.setMax(100);
+                  volume.setProgress(prefs.getInt("volume", 85));
+
+                  volumeRow.addView(
+                      volumeLabel,
+                      new LinearLayout.LayoutParams(dp(45), dp(32))
+                  );
+
+                  volumeRow.addView(
+                      volume,
+                      new LinearLayout.LayoutParams(0, dp(35), 1)
+                  );
+
+                  controls.addView(volumeRow);
+
+                  volume.setOnSeekBarChangeListener(
+                      new SeekBar.OnSeekBarChangeListener() {
+
+                          @Override
+                          public void onProgressChanged(
+                              SeekBar bar,
+                              int value,
+                              boolean user
+                          ) {
+                              if (controller != null) {
+                                  controller.setVolume(value / 100f);
+                              }
+
+                              if (user) {
+                                  prefs.edit()
+                                      .putInt("volume", value)
+                                      .apply();
+                              }
+                          }
+
+                          @Override
+                          public void onStartTrackingTouch(SeekBar bar) {}
+
+                          @Override
+                          public void onStopTrackingTouch(SeekBar bar) {}
+                      }
+                  );
+
+                  HorizontalScrollView options =
+                      new HorizontalScrollView(this);
+
+                  options.setHorizontalScrollBarEnabled(false);
+                  options.setFillViewport(true);
+
+                  LinearLayout buttons = row();
+
+                  Button open = button("+ Музыка");
+                  Button library = button("Коллекция");
+                  modeButton = button(modeNames[mode]);
+                  Button style = button("Корпус");
+                  repeatButton = button("Повтор");
+
+                  addButton(buttons, open, -2, 40);
+                  addButton(buttons, library, -2, 40);
+                  addButton(buttons, modeButton, -2, 40);
+                  addButton(buttons, style, -2, 40);
+                  addButton(buttons, repeatButton, -2, 40);
+
+                  options.addView(buttons);
+
+                  root.addView(
+                      options,
+                      new LinearLayout.LayoutParams(-1, dp(48))
+                  );
+
+                  open.setOnClickListener(v -> chooseFiles());
+                  library.setOnClickListener(v -> showLibrary());
+
+                  modeButton.setOnClickListener(v -> {
+                      mode = (mode + 1) % 3;
+
+                      prefs.edit().putInt("mode", mode).apply();
+
+                      modeButton.setText(modeNames[mode]);
+                      turntable.invalidate();
+                  });
+
+                  style.setOnClickListener(v -> {
+                      new AlertDialog.Builder(this)
+                          .setTitle("Материал корпуса")
+                          .setSingleChoiceItems(
+                              themeNames,
+                              theme,
+                              (dialog, which) -> {
+                                  theme = which;
+
+                                  prefs.edit()
+                                      .putInt("theme", theme)
+                                      .apply();
+
+                                  turntable.invalidate();
+                                  dialog.dismiss();
+                              }
+                          )
+                          .show();
+                  });
+
+                  repeatButton.setOnClickListener(v -> {
+                      if (controller == null) return;
+
+                      int current = controller.getRepeatMode();
+
+                      int nextMode =
+                          current == Player.REPEAT_MODE_OFF ?
+                          Player.REPEAT_MODE_ALL :
+                          current == Player.REPEAT_MODE_ALL ?
+                          Player.REPEAT_MODE_ONE :
+                          Player.REPEAT_MODE_OFF;
+
+                      controller.setRepeatMode(nextMode);
+
+                      prefs.edit()
+                          .putInt("repeat", nextMode)
+                          .apply();
+
+                      updateRepeat();
+                  });
+
+                  setContentView(root);
+
+                  ViewCompat.requestApplyInsets(root);
+
+                  if (controller != null) {
+                      currentKey = "";
+                      updateTrack();
+                  }
+              }
+
+              private void connectPlayer() {
+
+                  SessionToken token = new SessionToken(
+                      this,
+                      new ComponentName(this, PlaybackService.class)
+                  );
+
+                  future = new MediaController.Builder(this, token)
+                      .buildAsync();
+
+                  future.addListener(() -> {
+
+                      if (isDestroyed()) return;
+
+                      try {
+                          controller = future.get();
+
+                          controller.setVolume(
+                              prefs.getInt("volume", 85) / 100f
+                          );
+
+                          controller.setRepeatMode(
+                              prefs.getInt(
+                                  "repeat",
+                                  Player.REPEAT_MODE_OFF
+                              )
+                          );
+
+                          controller.addListener(new Player.Listener() {
+
+                              @Override
+                              public void onIsPlayingChanged(
+                                  boolean playing
+                              ) {
+                                  updateButtons();
+                              }
+
+                              @Override
+                              public void onMediaItemTransition(
+                                  MediaItem item,
+                                  int reason
+                              ) {
+                                  currentKey = "";
+                                  updateTrack();
+                              }
+
+                              @Override
+                              public void onPlayerError(
+                                  PlaybackException error
+                              ) {
+                                  Toast.makeText(
+                                      MainActivity.this,
+                                      "Ошибка: " + error.getErrorCodeName(),
+                                      Toast.LENGTH_LONG
+                                  ).show();
+                              }
+                          });
+
+                          if (controller.getMediaItemCount() == 0
+                              && !tracks.isEmpty()) {
+
+                              int index = prefs.getInt("trackIndex", 0);
+
+                              index = Math.max(
+                                  0,
+                                  Math.min(index, tracks.size() - 1)
+                              );
+
+                              setQueue(index, false);
+                          }
+
+                          updateTrack();
+                          updateButtons();
+                          updateRepeat();
+
+                      } catch (Exception e) {
+
+                          Toast.makeText(
+                              this,
+                              "Не удалось подключить аудосервис",
+                              Toast.LENGTH_LONG
+                          ).show();
+                      }
+
+                  }, ContextCompat.getMainExecutor(this));
+              }
+
+              private void updateRepeat() {
+                  if (controller == null) return;
+
+                  int r = controller.getRepeatMode();
+
+                  repeatButton.setText(
+                      r == Player.REPEAT_MODE_ALL ?
+                      "Повтор: все" :
+                      r == Player.REPEAT_MODE_ONE ?
+                      "Повтор: 1" :
+                      "Повтор: выкл"
+                  );
+              }
+
+              private void chooseFiles() {
+                  Intent intent =
+                      new Intent(Intent.ACTION_OPEN_DOCUMENT);
+
+                  intent.addCategory(Intent.CATEGORY_OPENABLE);
+                  intent.setType("audio/*");
+
+                  intent.putExtra(
+                      Intent.EXTRA_ALLOW_MULTIPLE,
+                      true
+                  );
+
+                  intent.addFlags(
+                      Intent.FLAG_GRANT_READ_URI_PERMISSION |
+                      Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                  );
+
+                  startActivityForResult(intent, PICK_AUDIO);
+              }
+
+              @Override
+              protected void onActivityResult(
+                  int requestCode,
+                  int resultCode,
+                  Intent data
+              ) {
+                  super.onActivityResult(
+                      requestCode,
+                      resultCode,
+                      data
+                  );
+
+                  if (requestCode != PICK_AUDIO ||
+                      resultCode != RESULT_OK ||
+                      data == null) return;
+
+                  ArrayList<Uri> selected = new ArrayList<>();
+
+                  if (data.getClipData() != null) {
+
+                      for (int i = 0;
+                          i < data.getClipData().getItemCount();
+                          i++) {
+
+                          Uri u = data.getClipData()
+                              .getItemAt(i)
+                              .getUri();
+
+                          if (u != null) selected.add(u);
+                      }
+
+                  } else if (data.getData() != null) {
+                      selected.add(data.getData());
+                  }
+
+                  if (selected.isEmpty()) return;
+
+                  int firstNew = tracks.size();
+
+                  for (Uri uri : selected) {
+
+                      if (tracks.contains(uri)) continue;
+
+                      try {
+                          getContentResolver()
+                              .takePersistableUriPermission(
+                                  uri,
+                                  Intent.FLAG_GRANT_READ_URI_PERMISSION
+                              );
+                      } catch (SecurityException ignored) {}
+
+                      tracks.add(uri);
+                      names.add(fileName(uri));
+                  }
+
+                  saveTracks();
+
+                  if (tracks.isEmpty()) return;
+
+                  int index = firstNew < tracks.size() ?
+                      firstNew :
+                      Math.max(0, tracks.indexOf(selected.get(0)));
+
+                  setQueue(index, true);
+
+                  Toast.makeText(
+                      this,
+                      "В коллекции: " + tracks.size(),
+                      Toast.LENGTH_SHORT
+                  ).show();
+              }
+
+              private String fileName(Uri uri) {
+                  try (Cursor cursor =
+                      getContentResolver().query(
+                          uri,
+                          new String[]{OpenableColumns.DISPLAY_NAME},
+                          null,
+                          null,
+                          null
+                      )) {
+
+                      if (cursor != null && cursor.moveToFirst()) {
+                          String name = cursor.getString(0);
+
+                          if (name != null) return name;
+                      }
+
+                  } catch (Exception ignored) {}
+
+                  return "Музыкальный трек";
+              }
+
+              private void setQueue(int index, boolean play) {
+                  if (controller == null || tracks.isEmpty()) return;
+
+                  ArrayList<MediaItem> list = new ArrayList<>();
+
+                  for (int i = 0; i < tracks.size(); i++) {
+
+                      MediaMetadata metadata =
+                          new MediaMetadata.Builder()
+                              .setTitle(names.get(i))
+                              .build();
+
+                      MediaItem item =
+                          new MediaItem.Builder()
+                              .setUri(tracks.get(i))
+                              .setMediaId(tracks.get(i).toString())
+                              .setMediaMetadata(metadata)
+                              .build();
+
+                      list.add(item);
+                  }
+
+                  controller.setMediaItems(list, index, 0);
+                  controller.prepare();
+
+                  if (play) controller.play();
+
+                  currentKey = "";
+                  updateTrack();
+              }
+
+              private void showLibrary() {
+                  if (tracks.isEmpty()) {
+                      chooseFiles();
+                      return;
+                  }
+
+                  String[] entries = names.toArray(new String[0]);
+
+                  new AlertDialog.Builder(this)
+                      .setTitle("Моя коллекция • " + entries.length)
+                      .setItems(entries, (dialog, which) -> {
+
+                          if (controller == null) return;
+
+                          if (controller.getMediaItemCount()
+                              != tracks.size()) {
+                              setQueue(which, true);
+                          } else {
+                              controller.seekTo(which, 0);
+                              controller.prepare();
+                              controller.play();
+                          }
+                      })
+                      .setPositiveButton(
+                          "Добавить",
+                          (dialog, which) -> chooseFiles()
+                      )
+                      .setNegativeButton("Закрыть", null)
+                      .setNeutralButton(
+                          "Очистить",
+                          (dialog, which) -> confirmClear()
+                      )
+                      .show();
+              }
+
+              private void confirmClear() {
+                  new AlertDialog.Builder(this)
+                      .setTitle("Очистить коллекцию?")
+                      .setMessage(
+                          "Сами музыкальные файлы не будут удалены."
+                      )
+                      .setNegativeButton("Отмена", null)
+                      .setPositiveButton("Очистить", (d, w) -> {
+
+                          if (controller != null) {
+                              controller.stop();
+                              controller.clearMediaItems();
+                          }
+
+                          for (Uri uri : tracks) {
+                              try {
+                                  getContentResolver()
+                                      .releasePersistableUriPermission(
+                                          uri,
+                                          Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                      );
+                              } catch (Exception ignored) {}
+                          }
+
+                          tracks.clear();
+                          names.clear();
+
+                          saveTracks();
+
+                          metadataRequest++;
+                          currentKey = "";
+                          cover = null;
+
+                          title.setText("Выбери музыку");
+                          artist.setText("Локальная библиотека");
+                          progress.setProgress(0);
+
+                          turntable.invalidate();
+                      })
+                      .show();
+              }
+
+              private void saveTracks() {
+                  JSONArray array = new JSONArray();
+
+                  for (Uri uri : tracks) {
+                      array.put(uri.toString());
+                  }
+
+                  prefs.edit()
+                      .putString("tracks", array.toString())
+                      .apply();
+              }
+
+              private void loadTracks() {
+                  try {
+                      JSONArray array = new JSONArray(
+                          prefs.getString("tracks", "[]")
+                      );
+
+                      for (int i = 0; i < array.length(); i++) {
+                          Uri uri = Uri.parse(array.getString(i));
+
+                          tracks.add(uri);
+                          names.add(fileName(uri));
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              private void updateTrack() {
+                  if (controller == null) return;
+
+                  MediaItem item = controller.getCurrentMediaItem();
+
+                  if (item == null) return;
+
+                  String key = item.mediaId;
+
+                  if (currentKey.equals(key)) return;
+
+                  currentKey = key;
+
+                  int index = controller.getCurrentMediaItemIndex();
+
+                  prefs.edit()
+                      .putInt("trackIndex", index)
+                      .apply();
+
+                  Uri uri = Uri.parse(key);
+
+                  String fallback =
+                      index >= 0 && index < names.size() ?
+                      names.get(index) :
+                      fileName(uri);
+
+                  title.setText(fallback);
+                  artist.setText("VINYL TOUCH");
+                  cover = null;
+
+                  int request = ++metadataRequest;
+
+                  worker.execute(() -> {
+
+                      String song = fallback;
+                      String performer = "Неизвестный исполнитель";
+                      Bitmap art = null;
+
+                      MediaMetadataRetriever retriever =
+                          new MediaMetadataRetriever();
+
+                      try {
+                          retriever.setDataSource(this, uri);
+
+                          String t = retriever.extractMetadata(
+                              MediaMetadataRetriever.METADATA_KEY_TITLE
+                          );
+
+                          String a = retriever.extractMetadata(
+                              MediaMetadataRetriever.METADATA_KEY_ARTIST
+                          );
+
+                          if (t != null && !t.trim().isEmpty()) {
+                              song = t;
+                          }
+
+                          if (a != null && !a.trim().isEmpty()) {
+                              performer = a;
+                          }
+
+                          byte[] bytes = retriever.getEmbeddedPicture();
+
+                          if (bytes != null) {
+                              BitmapFactory.Options options =
+                                  new BitmapFactory.Options();
+
+                              options.inJustDecodeBounds = true;
+
+                              BitmapFactory.decodeByteArray(
+                                  bytes,
+                                  0,
+                                  bytes.length,
+                                  options
+                              );
+
+                              int sample = 1;
+
+                              while (options.outWidth / sample > 900 ||
+                                     options.outHeight / sample > 900) {
+                                  sample *= 2;
+                              }
+
+                              options.inJustDecodeBounds = false;
+                              options.inSampleSize = sample;
+
+                              art = BitmapFactory.decodeByteArray(
+                                  bytes,
+                                  0,
+                                  bytes.length,
+                                  options
+                              );
+                          }
+
+                      } catch (Exception ignored) {
+
+                      } finally {
+                          try {
+                              retriever.release();
+                          } catch (Exception ignored) {}
+                      }
+
+                      String finalSong = song;
+                      String finalArtist = performer;
+                      Bitmap finalArt = art;
+
+                      runOnUiThread(() -> {
+
+                          if (isDestroyed() ||
+                              request != metadataRequest) return;
+
+                          title.setText(finalSong);
+                          artist.setText(finalArtist);
+                          cover = finalArt;
+
+                          turntable.invalidate();
+                      });
+                  });
+              }
+
+              private void toggle() {
+                  if (controller == null) {
+                      Toast.makeText(
+                          this,
+                          "Подключение аудиосервиса...",
+                          Toast.LENGTH_SHORT
+                      ).show();
+
+                      return;
+                  }
+
+                  if (controller.getMediaItemCount() == 0) {
+                      chooseFiles();
+                      return;
+                  }
+
+                  if (controller.isPlaying()) {
+                      controller.pause();
+                  } else {
+                      if (controller.getPlaybackState()
+                          == Player.STATE_ENDED) {
+                          controller.seekToDefaultPosition(0);
+                      }
+
+                      controller.prepare();
+                      controller.play();
+                  }
+              }
+
+              private void previous() {
+                  if (controller == null ||
+                      controller.getMediaItemCount() == 0) return;
+
+                  if (controller.getCurrentPosition() > 3000) {
+                      controller.seekTo(0);
+                  } else {
+                      int index =
+                          controller.getCurrentMediaItemIndex() - 1;
+
+                      if (index < 0) {
+                          index = controller.getMediaItemCount() - 1;
+                      }
+
+                      controller.seekTo(index, 0);
+                  }
+              }
+
+              private void next() {
+                  if (controller == null ||
+                      controller.getMediaItemCount() == 0) return;
+
+                  int index =
+                      (controller.getCurrentMediaItemIndex() + 1)
+                      % controller.getMediaItemCount();
+
+                  controller.seekTo(index, 0);
+                  controller.prepare();
+                  controller.play();
+              }
+
+              private String formatTime(long milliseconds) {
+
+                  long seconds = Math.max(0, milliseconds / 1000);
+
+                  return String.format(
+                      Locale.ROOT,
+                      "%d:%02d",
+                      seconds / 60,
+                      seconds % 60
+                  );
+              }
+
+              private void updateButtons() {
+                  if (controller == null) return;
+
+                  playButton.setText(
+                      controller.isPlaying() ? "Ⅱ" : "▶"
+                  );
+
+                  turntable.invalidate();
+              }
+
+              private final Runnable ticker = new Runnable() {
+                  @Override
+                  public void run() {
+
+                      if (!visible) return;
+
+                      if (controller != null) {
+
+                          long d = controller.getDuration();
+                          long pos = controller.getCurrentPosition();
+
+                          if (!dragging) {
+
+                              progress.setProgress(
+                                  d > 0 ?
+                                  (int) Math.min(1000, pos * 1000 / d) :
+                                  0
+                              );
+
+                              position.setText(formatTime(pos));
+                          }
+
+                          duration.setText(
+                              d > 0 ? formatTime(d) : "0:00"
+                          );
+
+                          updateTrack();
+                          updateButtons();
+                      }
+
+                      handler.postDelayed(this, 250);
+                  }
+              };
+
+              @Override
+              protected void onStart() {
+                  super.onStart();
+
+                  visible = true;
+                  handler.removeCallbacks(ticker);
+                  handler.post(ticker);
+
+                  if (turntable != null) {
+                      turntable.invalidate();
+                  }
+              }
+
+              @Override
+              protected void onStop() {
+                  visible = false;
+                  handler.removeCallbacks(ticker);
+
+                  super.onStop();
+              }
+
+              @Override
+              public void onConfigurationChanged(
+                  Configuration configuration
+              ) {
+                  super.onConfigurationChanged(configuration);
+
+                  buildInterface();
+
+                  updateButtons();
+                  updateRepeat();
+              }
+
+              @Override
+              protected void onDestroy() {
+                  handler.removeCallbacksAndMessages(null);
+
+                  metadataRequest++;
+
+                  worker.shutdownNow();
+
+                  if (future != null) {
+                      MediaController.releaseFuture(future);
+                  }
+
+                  super.onDestroy();
+              }
+
+              /* Реалистичный проигрыватель */
+
+              private class Turntable extends View {
+
+                  private final Paint paint =
+                      new Paint(
+                          Paint.ANTI_ALIAS_FLAG |
+                          Paint.FILTER_BITMAP_FLAG
+                      );
+
+                  private final RectF area = new RectF();
+
+                  private final Random random = new Random(86);
+
+                  private float rotation = 0;
+                  private float spinSpeed = 0;
+                  private float arm = 0;
+                  private long previousFrame = 0;
+
+                  private float discX;
+                  private float discY;
+                  private float discRadius;
+
+                  private float lastAngle = 0;
+                  private float downX;
+                  private float downY;
+
+                  private boolean touchingDisc;
+                  private boolean moved;
+
+                  private long seekPosition;
+                  private long lastSeekTime;
+
+                  private float powerX;
+                  private float powerY;
+                  private float powerR;
+
+                  private float visualTime = 0;
+
+                  private final int[][] materials = {
+                      {
+                          Color.rgb(110,68,39),
+                          Color.rgb(64,35,20),
+                          Color.rgb(135,84,45)
+                      },
+                      {
+                          Color.rgb(62,64,67),
+                          Color.rgb(24,26,29),
+                          Color.rgb(75,78,82)
+                      },
+                      {
+                          Color.rgb(201,154,98),
+                          Color.rgb(148,102,60),
+                          Color.rgb(228,189,135)
+                      },
+                      {
+                          Color.rgb(122,46,32),
+                          Color.rgb(66,21,20),
+                          Color.rgb(151,65,40)
+                      }
+                  };
+
+                  Turntable() {
+                      super(MainActivity.this);
+                      setClickable(true);
+                  }
+
+                  private void fill(int color) {
+                      paint.setShader(null);
+                      paint.setStyle(Paint.Style.FILL);
+                      paint.setColor(color);
+                      paint.setAlpha(255);
+                  }
+
+                  private void stroke(int color, float width) {
+                      paint.setShader(null);
+                      paint.setStyle(Paint.Style.STROKE);
+                      paint.setColor(color);
+                      paint.setStrokeWidth(width);
+                      paint.setStrokeCap(Paint.Cap.ROUND);
+                  }
+
+                  private void circle(
+                      Canvas canvas,
+                      float x,
+                      float y,
+                      float radius,
+                      int color
+                  ) {
+                      fill(color);
+                      canvas.drawCircle(x, y, radius, paint);
+                  }
+
+                  private void ring(
+                      Canvas canvas,
+                      float x,
+                      float y,
+                      float radius,
+                      int color,
+                      float width
+                  ) {
+                      stroke(color, width);
+                      canvas.drawCircle(x, y, radius, paint);
+                  }
+
+                  private void write(
+                      Canvas canvas,
+                      String value,
+                      float x,
+                      float y,
+                      float size,
+                      int color
+                  ) {
+                      fill(color);
+
+                      paint.setTextSize(size);
+                      paint.setTextAlign(Paint.Align.CENTER);
+                      paint.setTypeface(Typeface.DEFAULT_BOLD);
+
+                      canvas.drawText(value, x, y, paint);
+                  }
+
+                  private void metal(
+                      Canvas canvas,
+                      float x,
+                      float y,
+                      float radius
+                  ) {
+                      fill(Color.WHITE);
+
+                      paint.setShader(
+                          new LinearGradient(
+                              x - radius,
+                              y - radius,
+                              x + radius,
+                              y + radius,
+                              new int[]{
+                                  0xFF383838,
+                                  0xFFF3F0E7,
+                                  0xFF898984,
+                                  0xFFD9D9D1,
+                                  0xFF41413F
+                              },
+                              null,
+                              Shader.TileMode.CLAMP
+                          )
+                      );
+
+                      canvas.drawCircle(x, y, radius, paint);
+
+                      paint.setShader(null);
+
+                      ring(
+                          canvas,
+                          x,
+                          y,
+                          radius,
+                          0xFF24231F,
+                          Math.max(1f, radius * .06f)
+                      );
+                  }
+
+                  private void wood(
+                      Canvas canvas,
+                      float left,
+                      float top,
+                      float width,
+                      float height
+                  ) {
+                      int[] m = materials[theme];
+
+                      area.set(
+                          left + width * .012f,
+                          top + height * .025f,
+                          left + width * 1.012f,
+                          top + height * 1.025f
+                      );
+
+                      fill(0xFF090807);
+
+                      canvas.drawRoundRect(
+                          area,
+                          width * .045f,
+                          width * .045f,
+                          paint
+                      );
+
+                      area.set(left, top, left + width, top + height);
+
+                      fill(m[0]);
+
+                      paint.setShader(
+                          new LinearGradient(
+                              left,
+                              top,
+                              left + width,
+                              top + height,
+                              new int[]{
+                                  m[2],
+                                  m[0],
+                                  m[1],
+                                  m[0]
+                              },
+                              null,
+                              Shader.TileMode.CLAMP
+                          )
+                      );
+
+                      canvas.drawRoundRect(
+                          area,
+                          width * .04f,
+                          width * .04f,
+                          paint
+                      );
+
+                      paint.setShader(null);
+
+                      canvas.save();
+
+                      Path clip = new Path();
+
+                      clip.addRoundRect(
+                          area,
+                          width * .04f,
+                          width * .04f,
+                          Path.Direction.CW
+                      );
+
+                      canvas.clipPath(clip);
+
+                      random.setSeed(86);
+
+                      for (int i = 0; i < 135; i++) {
+
+                          float y = top + random.nextFloat() * height;
+
+                          float amplitude =
+                              theme == 1 ?
+                              0 :
+                              random.nextFloat() * height * .024f;
+
+                          stroke(
+                              i % 3 == 0 ?
+                              0x17FFFFFF :
+                              0x210F0501,
+                              1f + random.nextFloat() * 1.6f
+                          );
+
+                          Path grain = new Path();
+
+                          grain.moveTo(left, y);
+
+                          grain.cubicTo(
+                              left + width * .25f,
+                              y + amplitude,
+                              left + width * .68f,
+                              y - amplitude,
+                              left + width,
+                              y + amplitude * .5f
+                          );
+
+                          canvas.drawPath(grain, paint);
+                      }
+
+                      canvas.restore();
+
+                      stroke(0x77FCE4B9, width * .004f);
+
+                      canvas.drawRoundRect(
+                          area,
+                          width * .04f,
+                          width * .04f,
+                          paint
+                      );
+
+                      float inset = width * .036f;
+
+                      screw(canvas, left + inset, top + inset, width);
+                      screw(canvas, left + width - inset, top + inset, width);
+
+                      screw(
+                          canvas,
+                          left + inset,
+                          top + height - inset,
+                          width
+                      );
+
+                      screw(
+                          canvas,
+                          left + width - inset,
+                          top + height - inset,
+                          width
+                      );
+                  }
+
+                  private void screw(
+                      Canvas canvas,
+                      float x,
+                      float y,
+                      float size
+                  ) {
+                      float r = size * .011f;
+
+                      metal(canvas, x, y, r);
+
+                      stroke(0xFF3D3A34, Math.max(1, r * .24f));
+
+                      canvas.drawLine(
+                          x - r * .57f,
+                          y + r * .30f,
+                          x + r * .57f,
+                          y - r * .30f,
+                          paint
+                      );
+                  }
+
+                  private void drawRecord(
+                      Canvas canvas,
+                      float x,
+                      float y,
+                      float r
+                  ) {
+                      discX = x;
+                      discY = y;
+                      discRadius = r;
+
+                      circle(
+                          canvas,
+                          x + r * .025f,
+                          y + r * .055f,
+                          r * 1.067f,
+                          0xFF1C120C
+                      );
+
+                      metal(canvas, x, y, r * 1.055f);
+
+                      ring(
+                          canvas,
+                          x,
+                          y,
+                          r * 1.025f,
+                          0xFF30302E,
+                          r * .028f
+                      );
+
+                      canvas.save();
+                      canvas.rotate(rotation, x, y);
+
+                      for (int i = 0; i < 110; i++) {
+                          double a = i * Math.PI * 2 / 110;
+
+                          float px =
+                              x + (float) Math.cos(a) * r * 1.035f;
+
+                          float py =
+                              y + (float) Math.sin(a) * r * 1.035f;
+
+                          circle(
+                              canvas,
+                              px,
+                              py,
+                              Math.max(1f, r * .005f),
+                              0xFFB6B1A7
+                          );
+                      }
+
+                      circle(canvas, x, y, r, 0xFF080909);
+
+                      fill(Color.BLACK);
+
+                      paint.setShader(
+                          new RadialGradient(
+                              x,
+                              y,
+                              r,
+                              new int[]{
+                                  0xFF0A0B0C,
+                                  0xFF17191B,
+                                  0xFF090A0C,
+                                  0xFF141618,
+                                  0xFF060708
+                              },
+                              null,
+                              Shader.TileMode.CLAMP
+                          )
+                      );
+
+                      canvas.drawCircle(x, y, r, paint);
+
+                      paint.setShader(null);
+
+                      for (int i = 0; i < 118; i++) {
+
+                          float radius =
+                              r * (.35f + .625f * i / 118f);
+
+                          int color =
+                              i % 17 == 0 ?
+                              0xFF414244 :
+                              i % 3 == 0 ?
+                              0xFF282A2C :
+                              0xFF1C1E20;
+
+                          ring(
+                              canvas,
+                              x,
+                              y,
+                              radius,
+                              color,
+                              Math.max(.35f, r * .0018f)
+                          );
+                      }
+
+                      for (int i = 0; i < 5; i++) {
+                          ring(
+                              canvas,
+                              x,
+                              y,
+                              r * (.42f + i * .108f),
+                              0xFF070809,
+                              r * .005f
+                          );
+                      }
+
+                      random.setSeed(210);
+
+                      for (int i = 0; i < 20; i++) {
+
+                          float radius =
+                              r * (.4f + random.nextFloat() * .56f);
+
+                          float angle = random.nextFloat() * 360;
+
+                          stroke(0x24FFFFFF, Math.max(.5f, r * .0015f));
+
+                          area.set(
+                              x - radius,
+                              y - radius,
+                              x + radius,
+                              y + radius
+                          );
+
+                          canvas.drawArc(
+                              area,
+                              angle,
+                              1f + random.nextFloat() * 4,
+                              false,
+                              paint
+                          );
+                      }
+
+                      float labelRadius = r * .31f;
+
+                      circle(
+                          canvas,
+                          x,
+                          y,
+                          labelRadius,
+                          0xFFBB7847
+                      );
+
+                      if (cover != null && !cover.isRecycled()) {
+
+                          canvas.save();
+
+                          Path path = new Path();
+
+                          path.addCircle(
+                              x,
+                              y,
+                              labelRadius * .98f,
+                              Path.Direction.CW
+                          );
+
+                          canvas.clipPath(path);
+
+                          area.set(
+                              x - labelRadius,
+                              y - labelRadius,
+                              x + labelRadius,
+                              y + labelRadius
+                          );
+
+                          fill(Color.WHITE);
+
+                          canvas.drawBitmap(
+                              cover,
+                              null,
+                              area,
+                              paint
+                          );
+
+                          canvas.restore();
+
+                      } else {
+
+                          ring(
+                              canvas,
+                              x,
+                              y,
+                              labelRadius * .85f,
+                              0xFFEEBF82,
+                              r * .006f
+                          );
+
+                          write(
+                              canvas,
+                              "VINYL",
+                              x,
+                              y - r * .084f,
+                              r * .075f,
+                              0xFF2E1C14
+                          );
+
+                          write(
+                              canvas,
+                              "TOUCH",
+                              x,
+                              y + r * .145f,
+                              r * .05f,
+                              0xFF2E1C14
+                          );
+                      }
+
+                      ring(
+                          canvas,
+                          x,
+                          y,
+                          labelRadius,
+                          0xFF090909,
+                          r * .012f
+                      );
+
+                      canvas.restore();
+
+                      /* Отражения остаются относительно источника света */
+
+                      fill(Color.WHITE);
+
+                      paint.setShader(
+                          new SweepGradient(
+                              x,
+                              y,
+                              new int[]{
+                                  0x00FFFFFF,
+                                  0x03FFFFFF,
+                                  0x35FFFFFF,
+                                  0x08FFFFFF,
+                                  0x00FFFFFF,
+                                  0x00FFFFFF,
+                                  0x29FFFFFF,
+                                  0x05FFFFFF,
+                                  0x00FFFFFF
+                              },
+                              new float[]{
+                                  0f,.11f,.18f,.24f,
+                                  .4f,.58f,.67f,.74f,1f
+                              }
+                          )
+                      );
+
+                      canvas.drawCircle(x, y, r * .986f, paint);
+
+                      paint.setShader(null);
+
+                      metal(canvas, x, y, r * .038f);
+
+                      circle(
+                          canvas,
+                          x,
+                          y,
+                          r * .014f,
+                          0xFF383837
+                      );
+                  }
+
+                  private void drawArm(
+                      Canvas canvas,
+                      float x,
+                      float y,
+                      float r
+                  ) {
+                      float pivotX = x + r * 1.04f;
+                      float pivotY = y - r * .69f;
+
+                      float progressValue = 0;
+
+                      if (controller != null &&
+                          controller.getDuration() > 0) {
+
+                          progressValue = Math.min(
+                              1f,
+                              controller.getCurrentPosition() /
+                              (float) controller.getDuration()
+                          );
+                      }
+
+                      float rest = 87f;
+                      float playAngle =
+                          105f + progressValue * 23f;
+
+                      float angle =
+                          rest + (playAngle - rest) * arm;
+
+                      float len = r * 1.23f;
+
+                      float endX = pivotX +
+                          (float) Math.cos(Math.toRadians(angle)) * len;
+
+                      float endY = pivotY +
+                          (float) Math.sin(Math.toRadians(angle)) * len;
+
+                      circle(
+                          canvas,
+                          pivotX + r * .025f,
+                          pivotY + r * .035f,
+                          r * .17f,
+                          0xFF281A13
+                      );
+
+                      metal(canvas, pivotX, pivotY, r * .165f);
+
+                      circle(
+                          canvas,
+                          pivotX,
+                          pivotY,
+                          r * .119f,
+                          0xFF252523
+                      );
+
+                      metal(canvas, pivotX, pivotY, r * .085f);
+
+                      canvas.save();
+
+                      canvas.translate(pivotX, pivotY);
+                      canvas.rotate(angle - 90f);
+
+                      float w = r * .039f;
+
+                      stroke(0x68000000, w * 1.7f);
+
+                      canvas.drawLine(
+                          w * .8f,
+                          -r * .13f,
+                          w * .8f,
+                          len + w,
+                          paint
+                      );
+
+                      stroke(0xFF292A29, w * 1.35f);
+
+                      canvas.drawLine(
+                          0,
+                          -r * .22f,
+                          0,
+                          len,
+                          paint
+                      );
+
+                      stroke(0xFFB8B8B4, w);
+
+                      canvas.drawLine(
+                          0,
+                          -r * .22f,
+                          0,
+                          len,
+                          paint
+                      );
+
+                      stroke(0xFFF5F3E9, w * .28f);
+
+                      canvas.drawLine(
+                          -w * .2f,
+                          -r * .19f,
+                          -w * .2f,
+                          len,
+                          paint
+                      );
+
+                      area.set(
+                          -r * .085f,
+                          -r * .28f,
+                          r * .085f,
+                          -r * .105f
+                      );
+
+                      fill(0xFF363635);
+
+                      canvas.drawRoundRect(
+                          area,
+                          w * .5f,
+                          w * .5f,
+                          paint
+                      );
+
+                      for (int i = 0; i < 6; i++) {
+                          stroke(0xFF9B9A94, w * .12f);
+
+                          float yy = -r * .26f + i * r * .024f;
+
+                          canvas.drawLine(
+                              -r * .076f,
+                              yy,
+                              r * .076f,
+                              yy,
+                              paint
+                          );
+                      }
+
+                      metal(canvas, 0, 0, r * .061f);
+
+                      area.set(
+                          -r * .062f,
+                          len - r * .12f,
+                          r * .062f,
+                          len + r * .09f
+                      );
+
+                      fill(0xFF232323);
+
+                      canvas.drawRoundRect(
+                          area,
+                          w * .45f,
+                          w * .45f,
+                          paint
+                      );
+
+                      area.set(
+                          -r * .046f,
+                          len - r * .02f,
+                          r * .046f,
+                          len + r * .086f
+                      );
+
+                      fill(0xFFB84F35);
+
+                      canvas.drawRoundRect(
+                          area,
+                          w * .2f,
+                          w * .2f,
+                          paint
+                      );
+
+                      circle(
+                          canvas,
+                          0,
+                          len - r * .065f,
+                          r * .014f,
+                          0xFFCCCCCA
+                      );
+
+                      canvas.restore();
+
+                      if (arm > .8f) {
+                          circle(
+                              canvas,
+                              endX,
+                              endY,
+                              r * .009f,
+                              0xFFFFE5BF
+                          );
+                      }
+                  }
+
+                  private void drawMeter(
+                      Canvas canvas,
+                      float left,
+                      float top,
+                      float width,
+                      float height,
+                      int channel
+                  ) {
+                      area.set(
+                          left,
+                          top,
+                          left + width,
+                          top + height
+                      );
+
+                      fill(0xFF141311);
+
+                      canvas.drawRoundRect(
+                          area,
+                          width * .055f,
+                          width * .055f,
+                          paint
+                      );
+
+                      area.inset(width * .035f, height * .08f);
+
+                      fill(0xFFE3C484);
+
+                      paint.setShader(
+                          new LinearGradient(
+                              left,
+                              top,
+                              left,
+                              top + height,
+                              0xFFAD8B53,
+                              0xFFFFEAB2,
+                              Shader.TileMode.CLAMP
+                          )
+                      );
+
+                      canvas.drawRoundRect(
+                          area,
+                          width * .025f,
+                          width * .025f,
+                          paint
+                      );
+
+                      paint.setShader(null);
+
+                      float cx = left + width * .5f;
+                      float cy = top + height * .9f;
+
+                      float radius = Math.min(
+                          width * .44f,
+                          height * .71f
+                      );
+
+                      for (int i = 0; i <= 20; i++) {
+
+                          double a = Math.toRadians(
+                              210 + i * 6
+                          );
+
+                          float outer = radius;
+                          float inner = radius *
+                              (i % 5 == 0 ? .76f : .86f);
+
+                          stroke(
+                              i >= 16 ?
+                              0xFFB73527 :
+                              0xFF4B3924,
+                              Math.max(1f, width * .007f)
+                          );
+
+                          canvas.drawLine(
+                              cx + (float) Math.cos(a) * inner,
+                              cy + (float) Math.sin(a) * inner,
+                              cx + (float) Math.cos(a) * outer,
+                              cy + (float) Math.sin(a) * outer,
+                              paint
+                          );
+                      }
+
+                      boolean playing =
+                          controller != null && controller.isPlaying();
+
+                      float value = playing ?
+                          .5f +
+                          .22f * (float) Math.sin(
+                              visualTime * 5 + channel
+                          ) +
+                          .12f * (float) Math.sin(
+                              visualTime * 11 + channel
+                          ) :
+                          0;
+
+                      double angle = Math.toRadians(
+                          210 + value * 120
+                      );
+
+                      stroke(
+                          0xFF9B2E19,
+                          Math.max(1.5f, width * .011f)
+                      );
+
+                      canvas.drawLine(
+                          cx,
+                          cy,
+                          cx + (float) Math.cos(angle) * radius * .94f,
+                          cy + (float) Math.sin(angle) * radius * .94f,
+                          paint
+                      );
+
+                      circle(
+                          canvas,
+                          cx,
+                          cy,
+                          width * .028f,
+                          0xFF3A2B1D
+                      );
+
+                      write(
+                          canvas,
+                          channel == 0 ? "L   VU" : "R   VU",
+                          cx,
+                          top + height * .54f,
+                          width * .078f,
+                          0xFF4A3621
+                      );
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas canvas) {
+                      super.onDraw(canvas);
+
+                      float w = getWidth();
+                      float h = getHeight();
+
+                      if (w < 20 || h < 20) return;
+
+                      long now = System.nanoTime();
+
+                      float dt = previousFrame == 0 ?
+                          0 :
+                          Math.min(
+                              .05f,
+                              (now - previousFrame) / 1000000000f
+                          );
+
+                      previousFrame = now;
+                      visualTime += dt;
+
+                      boolean playing =
+                          controller != null && controller.isPlaying();
+
+                      float targetSpeed =
+                          playing && !touchingDisc ? 200f : 0f;
+
+                      spinSpeed +=
+                          (targetSpeed - spinSpeed) *
+                          Math.min(1f, dt * 3.5f);
+
+                      if (Math.abs(spinSpeed) < .05f) {
+                          spinSpeed = 0;
+                      }
+
+                      if (!touchingDisc) {
+                          rotation = (rotation + spinSpeed * dt) % 360;
+                      }
+
+                      float armTarget = playing ? 1f : 0f;
+
+                      arm += (armTarget - arm) *
+                          Math.min(1f, dt * 3.7f);
+
+                      if (Math.abs(armTarget - arm) < .002f) {
+                          arm = armTarget;
+                      }
+
+                      canvas.drawColor(0xFF100E0C);
+
+                      boolean desktopWide =
+                          mode == 2 && w > h * 1.15f;
+
+                      float deckWidth;
+                      float deckHeight;
+
+                      if (desktopWide) {
+                          deckWidth = Math.min(w * .68f, h * 1.13f);
+                      } else {
+                          float availableHeight =
+                              mode == 1 ? h * .76f :
+                              mode == 2 ? h * .73f :
+                              h * .96f;
+
+                          deckWidth = Math.min(
+                              w * .96f,
+                              availableHeight * 1.13f
+                          );
+                      }
+
+                      deckHeight = deckWidth * .87f;
+
+                      float left = desktopWide ?
+                          w * .025f :
+                          (w - deckWidth) * .5f;
+
+                      float top = mode == 0 ?
+                          (h - deckHeight) * .5f :
+                          h * .025f;
+
+                      if (desktopWide) {
+                          top = (h - deckHeight) * .5f;
+                      }
+
+                      if (mode == 2) {
+
+                          fill(0xFF34251B);
+
+                          area.set(0, 0, w, h);
+
+                          canvas.drawRoundRect(
+                              area,
+                              15,
+                              15,
+                              paint
+                          );
+
+                          random.setSeed(483);
+
+                          for (int i = 0; i < 100; i++) {
+
+                              float y = random.nextFloat() * h;
+
+                              stroke(
+                                  i % 2 == 0 ?
+                                  0x13FFE0AA :
+                                  0x22000000,
+                                  1f
+                              );
+
+                              canvas.drawLine(
+                                  0,
+                                  y,
+                                  w,
+                                  y + random.nextFloat() * 8,
+                                  paint
+                              );
+                          }
+                      }
+
+                      wood(
+                          canvas,
+                          left,
+                          top,
+                          deckWidth,
+                          deckHeight
+                      );
+
+                      float x = left + deckWidth * .425f;
+                      float y = top + deckHeight * .46f;
+                      float r = deckWidth * .345f;
+
+                      drawRecord(canvas, x, y, r);
+                      drawArm(canvas, x, y, r);
+
+                      powerX = left + deckWidth * .12f;
+                      powerY = top + deckHeight * .887f;
+                      powerR = deckWidth * .045f;
+
+                      metal(
+                          canvas,
+                          powerX,
+                          powerY,
+                          powerR
+                      );
+
+                      circle(
+                          canvas,
+                          powerX,
+                          powerY,
+                          powerR * .69f,
+                          0xFF282723
+                      );
+
+                      circle(
+                          canvas,
+                          powerX,
+                          powerY,
+                          powerR * .26f,
+                          playing ?
+                          0xFFFFA33D :
+                          0xFF753B1A
+                      );
+
+                      write(
+                          canvas,
+                          "POWER",
+                          powerX + deckWidth * .109f,
+                          powerY + deckWidth * .009f,
+                          deckWidth * .025f,
+                          0xFFE7D3AB
+                      );
+
+                      write(
+                          canvas,
+                          "33⅓ RPM",
+                          left + deckWidth * .53f,
+                          powerY + deckWidth * .009f,
+                          deckWidth * .026f,
+                          0xFFE5D5B5
+                      );
+
+                      float knobX = left + deckWidth * .867f;
+                      float knobY = powerY;
+                      float knobR = deckWidth * .052f;
+
+                      metal(canvas, knobX, knobY, knobR);
+
+                      for (int i = 0; i < 25; i++) {
+
+                          double a = Math.toRadians(
+                              130 + i * 11
+                          );
+
+                          stroke(0xFFC9B696, 1.2f);
+
+                          canvas.drawLine(
+                              knobX + (float) Math.cos(a) * knobR * 1.18f,
+                              knobY + (float) Math.sin(a) * knobR * 1.18f,
+                              knobX + (float) Math.cos(a) * knobR * 1.32f,
+                              knobY + (float) Math.sin(a) * knobR * 1.32f,
+                              paint
+                          );
+                      }
+
+                      float vol = volume == null ?
+                          .85f :
+                          volume.getProgress() / 100f;
+
+                      double knobAngle = Math.toRadians(
+                          130 + vol * 264
+                      );
+
+                      stroke(0xFF342D27, deckWidth * .006f);
+
+                      canvas.drawLine(
+                          knobX,
+                          knobY,
+                          knobX + (float) Math.cos(knobAngle) * knobR * .8f,
+                          knobY + (float) Math.sin(knobAngle) * knobR * .8f,
+                          paint
+                      );
+
+                      float bottom = top + deckHeight;
+
+                      if (mode == 1) {
+
+                          float meterW = deckWidth * .45f;
+
+                          float meterH = Math.min(
+                              meterW * .55f,
+                              h - bottom - h * .045f
+                          );
+
+                          if (meterH > 15) {
+
+                              drawMeter(
+                                  canvas,
+                                  left + deckWidth * .035f,
+                                  bottom + h * .025f,
+                                  meterW,
+                                  meterH,
+                                  0
+                              );
+
+                              drawMeter(
+                                  canvas,
+                                  left + deckWidth * .515f,
+                                  bottom + h * .025f,
+                                  meterW,
+                                  meterH,
+                                  1
+                              );
+                          }
+                      }
+
+                      if (mode == 2) {
+
+                          float size = desktopWide ?
+                              Math.min(
+                                  w - deckWidth - w * .085f,
+                                  h * .63f
+                              ) :
+                              Math.min(
+                                  h - bottom - h * .04f,
+                                  deckWidth * .42f
+                              );
+
+                          if (size > 15) {
+
+                              float sx = desktopWide ?
+                                  left + deckWidth + w * .035f :
+                                  left + deckWidth * .05f;
+
+                              float sy = desktopWide ?
+                                  top + deckHeight * .08f :
+                                  bottom + h * .025f;
+
+                              canvas.save();
+
+                              canvas.rotate(
+                                  5,
+                                  sx + size / 2,
+                                  sy + size / 2
+                              );
+
+                              area.set(
+                                  sx + size * .04f,
+                                  sy + size * .055f,
+                                  sx + size * 1.04f,
+                                  sy + size * 1.055f
+                              );
+
+                              fill(0xFF160F0B);
+                              canvas.drawRect(area, paint);
+
+                              area.set(sx, sy, sx + size, sy + size);
+
+                              if (cover != null &&
+                                  !cover.isRecycled()) {
+
+                                  fill(Color.WHITE);
+
+                                  canvas.drawBitmap(
+                                      cover,
+                                      null,
+                                      area,
+                                      paint
+                                  );
+
+                              } else {
+
+                                  fill(0xFFBB8255);
+                                  canvas.drawRect(area, paint);
+
+                                  circle(
+                                      canvas,
+                                      sx + size * .5f,
+                                      sy + size * .5f,
+                                      size * .34f,
+                                      0xFF181716
+                                  );
+
+                                  circle(
+                                      canvas,
+                                      sx + size * .5f,
+                                      sy + size * .5f,
+                                      size * .11f,
+                                      0xFFD69A54
+                                  );
+                              }
+
+                              stroke(0x66F5E9D2, 2);
+                              canvas.drawRect(area, paint);
+
+                              canvas.restore();
+
+                              float mw = size * .68f;
+                              float mh = size * .42f;
+
+                              if (!desktopWide) {
+
+                                  float mx = sx + size * 1.2f;
+
+                                  drawMeter(
+                                      canvas,
+                                      mx,
+                                      sy,
+                                      mw,
+                                      mh,
+                                      0
+                                  );
+
+                                  drawMeter(
+                                      canvas,
+                                      mx,
+                                      sy + mh * 1.1f,
+                                      mw,
+                                      mh,
+                                      1
+                                  );
+                              }
+                          }
+                      }
+
+                      if (visible &&
+                          (playing ||
+                           spinSpeed > .05f ||
+                           Math.abs(armTarget - arm) > .002f)) {
+
+                          postInvalidateOnAnimation();
+                      }
+                  }
+
+                  @Override
+                  public boolean onTouchEvent(MotionEvent event) {
+
+                      float x = event.getX();
+                      float y = event.getY();
+
+                      switch (event.getActionMasked()) {
+
+                          case MotionEvent.ACTION_DOWN:
+
+                              downX = x;
+                              downY = y;
+                              moved = false;
+
+                              if (Math.hypot(
+                                  x - powerX,
+                                  y - powerY
+                              ) < powerR * 1.55f) {
+
+                                  toggle();
+                                  return true;
+                              }
+
+                              if (Math.hypot(
+                                  x - discX,
+                                  y - discY
+                              ) <= discRadius &&
+                                  controller != null &&
+                                  controller.getDuration() > 0) {
+
+                                  touchingDisc = true;
+
+                                  lastAngle = (float) Math.atan2(
+                                      y - discY,
+                                      x - discX
+                                  );
+
+                                  seekPosition =
+                                      controller.getCurrentPosition();
+
+                                  getParent()
+                                      .requestDisallowInterceptTouchEvent(
+                                          true
+                                      );
+
+                                  return true;
+                              }
+
+                              return true;
+
+                          case MotionEvent.ACTION_MOVE:
+
+                              if (!touchingDisc ||
+                                  controller == null) return true;
+
+                              if (Math.hypot(
+                                  x - downX,
+                                  y - downY
+                              ) > dp(5)) {
+                                  moved = true;
+                              }
+
+                              float angle = (float) Math.atan2(
+                                  y - discY,
+                                  x - discX
+                              );
+
+                              float diff = angle - lastAngle;
+
+                              diff = (float) Math.atan2(
+                                  Math.sin(diff),
+                                  Math.cos(diff)
+                              );
+
+                              lastAngle = angle;
+
+                              rotation +=
+                                  (float) Math.toDegrees(diff);
+
+                              seekPosition +=
+                                  (long) (diff / (Math.PI * 2) * 30000);
+
+                              seekPosition = Math.max(
+                                  0,
+                                  Math.min(
+                                      controller.getDuration(),
+                                      seekPosition
+                                  )
+                              );
+
+                              long now =
+                                  android.os.SystemClock.elapsedRealtime();
+
+                              if (moved && now - lastSeekTime > 100) {
+                                  controller.seekTo(seekPosition);
+                                  lastSeekTime = now;
+                              }
+
+                              invalidate();
+
+                              return true;
+
+                          case MotionEvent.ACTION_UP:
+
+                              if (touchingDisc && controller != null) {
+
+                                  if (moved) {
+                                      controller.seekTo(seekPosition);
+                                  } else {
+                                      toggle();
+                                  }
+                              }
+
+                              touchingDisc = false;
+
+                              getParent()
+                                  .requestDisallowInterceptTouchEvent(
+                                      false
+                                  );
+
+                              performClick();
+                              invalidate();
+
+                              return true;
+
+                          case MotionEvent.ACTION_CANCEL:
+
+                              touchingDisc = false;
+                              invalidate();
+
+                              return true;
+                      }
+
+                      return true;
+                  }
+
+                  @Override
+                  public boolean performClick() {
+                      super.performClick();
+                      return true;
+                  }
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: |
+          gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Prepare application
+        run: |
+          mkdir -p output
+          cp app/build/outputs/apk/debug/app-debug.apk output/VinylTouch-v0.1.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: VinylTouch-Android
+          path: output/VinylTouch-v0.1.apk
+          retention-days: 14
+
+      - name: Save generated source project
+        uses: actions/upload-artifact@v4
+        with:
+          name: VinylTouch-Source
+          path: |
+            app/src
+            app/build.gradle
+            build.gradle
+            settings.gradle
+            gradle.properties
+          retention-days: 14
